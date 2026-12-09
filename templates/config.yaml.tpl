@@ -53,20 +53,20 @@ dns:
     - "rule-set:geosite-private"
     - "rule-set:geosite-ru"
   default-nameserver:
-    - 192.168.1.1
+    - __DIRECT_DNS__
     - 8.8.8.8
   direct-nameserver:
-    - 192.168.1.1
+    - __DIRECT_DNS__
     - 77.88.8.8
   proxy-server-nameserver:
-    - 192.168.1.1
+    - __DIRECT_DNS__
     - 8.8.8.8
   nameserver-policy:
     "rule-set:geosite-ru":
-      - 192.168.1.1
+      - __DIRECT_DNS__
       - 77.88.8.8
     "+.ru,+.su,+.рф,+.habr.com,+.habrastorage.org":
-      - 192.168.1.1
+      - __DIRECT_DNS__
       - 77.88.8.8
     "+.youtube.com,+.googlevideo.com,+.ytimg.com,+.google.com,+.googleapis.com":
       - https://8.8.8.8/dns-query#PROXY
