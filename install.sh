@@ -3,7 +3,7 @@
 export PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/opt/root
 
-REPO_RAW="https://raw.githubusercontent.com/himila-jim/KN-1912-Warp-AG/main"
+REPO_RAW="https://raw.githubusercontent.com/himila-jim/Keen-Warp-AG/main"
 CFG="/opt/etc/mihomo/config.yaml"
 WARP_ACCT="/opt/etc/warpscout-account.json"
 
@@ -113,7 +113,7 @@ run_warpscout_scan() {
 
 clear 2>/dev/null || true
 c_cyan "Keenetic / Netcraze — Универсальный установщик Cloudflare WARP + AdGuardVPN"
-printf "Репозиторий: https://github.com/himila-jim/KN-1912-Warp-AG\n"
+printf "Репозиторий: https://github.com/himila-jim/Keen-Warp-AG\n"
 
 # ==================== ЭТАП 0. ПРЕДПРОВЕРКА СИСТЕМЫ ====================
 step_hdr "ЭТАП 0. Проверка железа, Entware, TUN и Swap"
