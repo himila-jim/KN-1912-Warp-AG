@@ -14,7 +14,7 @@ import urllib.request
 
 CFG = "/opt/etc/mihomo/config.yaml"
 BAK = "/opt/etc/mihomo/config.yaml.bak.auto_warp"
-MIHOMO_BIN = "/opt/sbin/mihomo"
+MIHOMO_BIN = shutil.which("mihomo") or ("/opt/sbin/mihomo" if os.path.exists("/opt/sbin/mihomo") else "/opt/bin/mihomo")
 LIVE_API = "http://127.0.0.1:9090"
 LIVE_SECRET = "keenetic"
 PROBE_DIR = "/tmp/warp_probe"
