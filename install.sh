@@ -5,8 +5,20 @@ export HOME=/opt/root
 
 REPO_RAW="https://raw.githubusercontent.com/himila-jim/KN-1912-Warp-AG/main"
 CFG="/opt/etc/mihomo/config.yaml"
-MIHOMO_BIN="/opt/sbin/mihomo"
 WARP_ACCT="/opt/etc/warpscout-account.json"
+
+find_mihomo() {
+    if command -v mihomo >/dev/null 2>&1; then
+        command -v mihomo
+    elif [ -x /opt/sbin/mihomo ]; then
+        printf "/opt/sbin/mihomo"
+    elif [ -x /opt/bin/mihomo ]; then
+        printf "/opt/bin/mihomo"
+    else
+        printf "/opt/sbin/mihomo"
+    fi
+}
+MIHOMO_BIN="$(find_mihomo)"
 
 c_green()  { printf "\033[1;32m%s\033[0m\n" "$1"; }
 c_yellow() { printf "\033[1;33m%s\033[0m\n" "$1"; }
@@ -39,7 +51,6 @@ ask_yn() {
     done
 }
 
-# 0 = выполнить, 1 = пропустить
 ask_step() {
     prompt="$1"
     def="${2:-Y}"
@@ -101,7 +112,7 @@ run_warpscout_scan() {
 }
 
 clear 2>/dev/null || true
-c_cyan "KN-1912 VIVA (MIPS) — Автономный установщик Cloudflare WARP + AdGuardVPN"
+c_cyan "Keenetic / Netcraze — Универсальный установщик Cloudflare WARP + AdGuardVPN"
 printf "Репозиторий: https://github.com/himila-jim/KN-1912-Warp-AG\n"
 
 # ==================== ЭТАП 0. ПРЕДПРОВЕРКА СИСТЕМЫ ====================
@@ -115,10 +126,18 @@ c_green "[OK] Entware найден"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
-    mips*) c_green "[OK] Архитектура: $ARCH (KN-1912 VIVA)" ;;
+    mips*|mipsel)
+        c_green "[OK] Архитектура: $ARCH (MIPS — Keenetic Viva / Giga KN-1010/1011 / Ultra KN-1810)"
+        ;;
+    aarch64|arm64)
+        c_green "[OK] Архитектура: $ARCH (ARM64 — Netcraze Ultra NC-1812 / Keenetic KN-1811/1812 / Titan / Peak)"
+        ;;
+    armv7*|arm)
+        c_green "[OK] Архитектура: $ARCH (ARM32 — Keenetic Hopper / Giga KN-1012)"
+        ;;
     *)
-        c_yellow "[WARN] Архитектура $ARCH не похожа на KN-1912 VIVA (ожидалась mips)."
-        ask_yn "Всё равно продолжить установку?" "N" || exit 1
+        c_yellow "[WARN] Необычная архитектура: $ARCH"
+        ask_yn "Продолжить установку?" "Y" || exit 1
         ;;
 esac
 
@@ -165,7 +184,7 @@ SWEOF
             fi
             break
         else
-            c_yellow "[ПОСЛЕДСТВИЯ] Без Swap на 256 МБ ОЗУ KN-1912 при нагрузке возможны аварийные падения Mihomo (OOM)!"
+            c_yellow "[ПОСЛЕДСТВИЯ] Без Swap при пиковой нагрузке возможны аварийные падения процессов (OOM)!"
             ask_yn "Вы уверены, что хотите пропустить создание Swap?" "N" && break
         fi
     done
@@ -211,10 +230,11 @@ step_hdr "ЭТАП 2. Проверка и установка XKeen + Mihomo + XK
 while true; do
     HAS_XK=1
     [ ! -x /opt/sbin/xkeen ] && HAS_XK=0
+    MIHOMO_BIN="$(find_mihomo)"
     [ ! -x "$MIHOMO_BIN" ] && HAS_XK=0
 
     if [ "$HAS_XK" -eq 1 ]; then
-        c_green "[OK] xkeen и mihomo уже установлены на флешке"
+        c_green "[OK] xkeen и mihomo ($MIHOMO_BIN) уже установлены на флешке"
         DEF_XK="S"
     else
         c_yellow "[MISSING] xkeen и/или mihomo не найдены"
@@ -239,6 +259,8 @@ while true; do
         fi
     fi
 done
+
+MIHOMO_BIN="$(find_mihomo)"
 
 while true; do
     if [ -x /opt/bin/xkeen-ui ] || [ -f /opt/etc/init.d/S99xkeen-ui ]; then
@@ -436,7 +458,7 @@ while true; do
         chmod 755 /opt/etc/ndm/netfilter.d/01_block_quic.sh /opt/etc/ndm/netfilter.d/z99_adguard.sh
         /opt/etc/ndm/netfilter.d/01_block_quic.sh
         /opt/etc/ndm/netfilter.d/z99_adguard.sh
-        c_green "[OK] Хуки установлены и активированы (IPv6 br0: $(cat /proc/sys/net/ipv6/conf/br0/disable_ipv6 2>/dev/null))"
+        c_green "[OK] Хуки установлены и активированы"
         break
     else
         if [ "$HAS_HOOKS" -eq 1 ]; then
@@ -623,7 +645,7 @@ LAN_IP="$(ip -4 addr show br0 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -
 [ -z "$LAN_IP" ] && LAN_IP="<IP_РОУТЕРА>"
 
 printf "\n"
-c_green "Установка на KN-1912 VIVA полностью завершена!"
+c_green "Установка успешно завершена!"
 printf "Веб-панель XKeen-UI:  http://%s:1000\n" "$LAN_IP"
 printf "API Mihomo:           http://%s:9090 (secret: %s)\n" "$LAN_IP" "$MIHOMO_SECRET"
 printf "Поиск нод WARP:       warp-discover\n"
