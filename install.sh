@@ -6,6 +6,7 @@ export HOME=/opt/root
 REPO_RAW="https://raw.githubusercontent.com/himila-jim/KN-1912-Warp-AG/main"
 CFG="/opt/etc/mihomo/config.yaml"
 MIHOMO_BIN="/opt/sbin/mihomo"
+WARP_ACCT="/opt/etc/warpscout-account.json"
 
 c_green()  { printf "\033[1;32m%s\033[0m\n" "$1"; }
 c_yellow() { printf "\033[1;33m%s\033[0m\n" "$1"; }
@@ -38,6 +39,31 @@ ask_yn() {
     done
 }
 
+# 0 = выполнить, 1 = пропустить
+ask_step() {
+    prompt="$1"
+    def="${2:-Y}"
+    if [ "$def" = "S" ]; then
+        hint="[Enter/s - пропустить | y - выполнить | q - выйти]"
+    else
+        hint="[Enter/y - выполнить | s - пропустить | q - выйти]"
+    fi
+    while true; do
+        printf "%s %s: " "$prompt" "$hint"
+        read -r ans </dev/tty || return 1
+        [ -z "$ans" ] && ans="$def"
+        case "$ans" in
+            y|Y|yes|YES|д|Д|да|ДА) return 0 ;;
+            s|S|skip|SKIP|n|N|no|NO|п|П|н|Н) return 1 ;;
+            q|Q|quit|QUIT|в|В)
+                c_yellow "Установка прервана пользователем."
+                exit 0
+                ;;
+            *) printf "Введите y (выполнить), s (пропустить) или q (выйти).\n" ;;
+        esac
+    done
+}
+
 ask_val() {
     prompt="$1"
     def="$2"
@@ -49,41 +75,6 @@ ask_val() {
     read -r val </dev/tty || val=""
     [ -z "$val" ] && val="$def"
     printf "%s" "$val"
-}
-
-ask_required() {
-    prompt="$1"
-    while true; do
-        printf "%s: " "$prompt"
-        read -r val </dev/tty || val=""
-        if [ -n "$val" ]; then
-            printf "%s" "$val"
-            return 0
-        fi
-        c_yellow "Значение не может быть пустым."
-    done
-}
-
-ask_ep() {
-    prompt="$1"
-    def="$2"
-    while true; do
-        ep="$(ask_val "$prompt (формат IP:PORT)" "$def")"
-        ip_p="${ep%:*}"
-        port_p="${ep##*:}"
-        case "$port_p" in
-            ''|*[!0-9]*)
-                c_yellow "Неверный формат! Укажите IP:PORT (например 162.159.192.1:500)."
-                continue
-                ;;
-        esac
-        if [ -z "$ip_p" ] || [ "$ip_p" = "$ep" ]; then
-            c_yellow "Неверный формат! Укажите IP:PORT."
-            continue
-        fi
-        printf "%s" "$ep"
-        return 0
-    done
 }
 
 fetch_file() {
@@ -100,22 +91,31 @@ fetch_file() {
     tr -d '\r' < "$dst" > "${dst}.lf" && mv "${dst}.lf" "$dst"
 }
 
+run_warpscout_scan() {
+    extra_flag="$1"
+    rm -f /tmp/ws_mihomo.json
+    (
+        cd /opt/etc && warpscout scan -p awg -P -jt 5 -exclude-node DME,SVX,LED $extra_flag -conf /tmp/ws_mihomo.json -conf-type mihomo-json </dev/tty
+    )
+    [ -s /tmp/ws_mihomo.json ]
+}
+
 clear 2>/dev/null || true
-c_cyan "KN-1912 VIVA (MIPS) — Полный интерактивный установщик WARP + AdGuardVPN"
+c_cyan "KN-1912 VIVA (MIPS) — Автономный установщик Cloudflare WARP + AdGuardVPN"
 printf "Репозиторий: https://github.com/himila-jim/KN-1912-Warp-AG\n"
 
 # ==================== ЭТАП 0. ПРЕДПРОВЕРКА СИСТЕМЫ ====================
 step_hdr "ЭТАП 0. Проверка железа, Entware, TUN и Swap"
 
 if [ ! -x /opt/bin/opkg ]; then
-    c_red "ОШИБКА: Entware (/opt/bin/opkg) не найден! Сначала установите Entware на USB-флешку."
+    c_red "ОШИБКА: Entware (/opt/bin/opkg) не найден! Сначала установите Entware на USB-флешку (ext4)."
     exit 1
 fi
 c_green "[OK] Entware найден"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
-    mips*) c_green "[OK] Архитектура: $ARCH (совместима с KN-1912 VIVA)" ;;
+    mips*) c_green "[OK] Архитектура: $ARCH (KN-1912 VIVA)" ;;
     *)
         c_yellow "[WARN] Архитектура $ARCH не похожа на KN-1912 VIVA (ожидалась mips)."
         ask_yn "Всё равно продолжить установку?" "N" || exit 1
@@ -125,14 +125,14 @@ esac
 if [ -c /dev/net/tun ]; then
     c_green "[OK] Модуль ядра /dev/net/tun доступен"
 else
-    c_red "[FAIL] /dev/net/tun не найден! Установите компонент 'Модули ядра подсистемы Netfilter' в веб-панели Keenetic."
+    c_red "[CRITICAL] /dev/net/tun не найден! Без компонента 'Модули ядра подсистемы Netfilter' работа AdGuardVPN невозможна."
     ask_yn "Продолжить на свой страх и риск?" "N" || exit 1
 fi
 
 if ping -c 1 -W 3 77.88.8.8 >/dev/null 2>&1 || ping -c 1 -W 3 1.1.1.1 >/dev/null 2>&1; then
     c_green "[OK] Выход в интернет (WAN) есть"
 else
-    c_red "[FAIL] Нет пинга до 77.88.8.8 / 1.1.1.1! Проверьте подключение роутера к интернету."
+    c_red "[WARN] Нет пинга до 77.88.8.8 / 1.1.1.1! Без интернета скачивание пакетов и файлов невозможно."
     ask_yn "Продолжить всё равно?" "N" || exit 1
 fi
 
@@ -143,13 +143,14 @@ SWAP_KB="$(free | awk '/Swap:/ {print $2}')"
 if [ -n "$SWAP_KB" ] && [ "$SWAP_KB" -gt 0 ] 2>/dev/null; then
     c_green "[OK] Swap активен: $((SWAP_KB / 1024)) МБ"
 else
-    c_yellow "[WARN] Раздел/файл Swap отсутствует! На 256 МБ ОЗУ без Swap возможны сбои при нагрузке."
-    if ask_yn "Создать и подключить swap-файл /opt/.swap на 512 МБ?" "Y"; then
-        if command -v mkswap >/dev/null 2>&1 && command -v swapon >/dev/null 2>&1; then
-            dd if=/dev/zero of=/opt/.swap bs=1M count=512
-            chmod 600 /opt/.swap
-            mkswap /opt/.swap && swapon /opt/.swap
-            cat << 'SWEOF' > /opt/etc/init.d/S01swap
+    while true; do
+        c_yellow "[WARN] Swap не обнаружен!"
+        if ask_step "Создать и включить swap-файл /opt/.swap на 512 МБ?" "Y"; then
+            if command -v mkswap >/dev/null 2>&1 && command -v swapon >/dev/null 2>&1; then
+                dd if=/dev/zero of=/opt/.swap bs=1M count=512
+                chmod 600 /opt/.swap
+                mkswap /opt/.swap && swapon /opt/.swap
+                cat << 'SWEOF' > /opt/etc/init.d/S01swap
 #!/bin/sh
 case "$1" in
     start) [ -f /opt/.swap ] && swapon /opt/.swap 2>/dev/null ;;
@@ -157,279 +158,315 @@ case "$1" in
 esac
 exit 0
 SWEOF
-            chmod 755 /opt/etc/init.d/S01swap
-            c_green "[OK] Swap-файл /opt/.swap (512 МБ) создан и включён"
+                chmod 755 /opt/etc/init.d/S01swap
+                c_green "[OK] Swap-файл /opt/.swap (512 МБ) создан и включён"
+            else
+                c_red "[ERR] Утилиты mkswap/swapon не найдены — создайте swap вручную на флешке."
+            fi
+            break
         else
-            c_red "[ERR] Утилиты mkswap/swapon не найдены — создайте swap вручную на флешке."
+            c_yellow "[ПОСЛЕДСТВИЯ] Без Swap на 256 МБ ОЗУ KN-1912 при нагрузке возможны аварийные падения Mihomo (OOM)!"
+            ask_yn "Вы уверены, что хотите пропустить создание Swap?" "N" && break
         fi
-    fi
+    done
 fi
 
 # ==================== ЭТАП 1. ПАКЕТЫ ENTWARE ====================
 step_hdr "ЭТАП 1. Проверка и доустановка пакетов Entware"
 
 REQ_PKGS="curl ca-bundle ca-certificates python3 jq iptables ipset ip-full conntrack wget-ssl tar htop bind-dig tcpdump"
-MISSING_PKGS=""
-for p in $REQ_PKGS; do
-    if ! opkg status "$p" 2>/dev/null | grep -q "Status: install"; then
-        MISSING_PKGS="$MISSING_PKGS $p"
-    fi
-done
+while true; do
+    MISSING_PKGS=""
+    for p in $REQ_PKGS; do
+        if ! opkg status "$p" 2>/dev/null | grep -q "Status: install"; then
+            MISSING_PKGS="$MISSING_PKGS $p"
+        fi
+    done
 
-if [ -z "$MISSING_PKGS" ]; then
-    c_green "[OK] Все базовые пакеты Entware уже установлены"
-else
-    c_yellow "Не хватает пакетов:$MISSING_PKGS"
-    if ask_yn "Обновить списки opkg и доустановить недостающие пакеты?" "Y"; then
+    if [ -z "$MISSING_PKGS" ]; then
+        c_green "[OK] Все базовые пакеты Entware уже установлены"
+        break
+    fi
+
+    c_yellow "Отсутствуют пакеты:$MISSING_PKGS"
+    if ask_step "Обновить списки opkg и доустановить недостающие пакеты?" "Y"; then
         opkg update && opkg install $MISSING_PKGS || {
-            c_red "Ошибка установки пакетов opkg!"
+            c_red "[ERR] Ошибка установки пакетов opkg!"
             exit 1
         }
-        c_green "[OK] Недостающие пакеты установлены"
+        c_green "[OK] Пакеты установлены"
+        break
     else
-        c_red "Без базовых пакетов продолжение невозможно."
-        exit 1
+        c_red "[CRITICAL] Отсутствуют пакеты:$MISSING_PKGS"
+        c_red "Без python3, curl и ca-certificates работа установщика, warpscout и сторожей НЕВОЗМОЖНА!"
+        ask_yn "Всё равно пропустить (система почти наверняка не заработает)?" "N" && break
     fi
-fi
+done
 
 export SSL_CERT_FILE=/opt/etc/ssl/certs/ca-certificates.crt
 
 # ==================== ЭТАП 2. XKEEN + MIHOMO + XKEEN-UI ====================
-step_hdr "ЭТАП 2. Проверка и установка XKeen + Mihomo + xkeen-ui"
+step_hdr "ЭТАП 2. Проверка и установка XKeen + Mihomo + XKeen-UI"
 
-NEED_XKEEN=0
-[ ! -x /opt/sbin/xkeen ] && NEED_XKEEN=1 && c_yellow "[MISSING] xkeen не найден"
-[ ! -x "$MIHOMO_BIN" ] && NEED_XKEEN=1 && c_yellow "[MISSING] mihomo не найден"
+while true; do
+    HAS_XK=1
+    [ ! -x /opt/sbin/xkeen ] && HAS_XK=0
+    [ ! -x "$MIHOMO_BIN" ] && HAS_XK=0
 
-if [ "$NEED_XKEEN" -eq 0 ]; then
-    c_green "[OK] xkeen и mihomo уже установлены"
-    if ask_yn "Запустить установщик XKeen повторно для переустановки/обновления?" "N"; then
-        NEED_XKEEN=1
+    if [ "$HAS_XK" -eq 1 ]; then
+        c_green "[OK] xkeen и mihomo уже установлены на флешке"
+        DEF_XK="S"
+    else
+        c_yellow "[MISSING] xkeen и/или mihomo не найдены"
+        DEF_XK="Y"
     fi
-fi
 
-if [ "$NEED_XKEEN" -eq 1 ]; then
-    if ask_yn "Запустить официальный установщик XKeen сейчас? (в мастере выберите mihomo и Hybrid)" "Y"; then
-        curl -fsSL https://raw.githubusercontent.com/skrashevich/xkeen/main/install.sh -o /tmp/xkeen_install.sh || {
-            c_red "Не удалось скачать установщик XKeen (проверьте доступ к raw.githubusercontent.com)."
+    if ask_step "Установить / переустановить XKeen (в мастере выберите mihomo и Hybrid)?" "$DEF_XK"; then
+        curl -fsSL https://raw.githubusercontent.com/jameszeroX/XKeen/main/install.sh -o /tmp/xkeen_install.sh || {
+            c_red "Не удалось скачать установщик XKeen."
             exit 1
         }
         sh /tmp/xkeen_install.sh </dev/tty
         rm -f /tmp/xkeen_install.sh
+        continue
+    else
+        if [ "$HAS_XK" -eq 1 ]; then
+            c_green "[OK] Этап пропущен: xkeen и mihomo уже в системе"
+            break
+        else
+            c_red "[CRITICAL] xkeen или mihomo НЕ установлены! Без них маршрутизация и обход блокировок НЕ РАБОТАЮТ."
+            ask_yn "Всё равно пропустить (дальнейшая настройка бессмысленна)?" "N" && break
+        fi
     fi
-fi
+done
 
-if [ ! -x /opt/sbin/xkeen ] || [ ! -x "$MIHOMO_BIN" ]; then
-    c_red "[FAIL] xkeen или mihomo отсутствуют после установки. Завершаем."
-    exit 1
-fi
-c_green "[OK] xkeen и mihomo готовы"
+while true; do
+    if [ -x /opt/bin/xkeen-ui ] || [ -f /opt/etc/init.d/S99xkeen-ui ]; then
+        c_green "[OK] XKeen-UI уже установлен"
+        DEF_UI="S"
+        HAS_UI=1
+    else
+        c_yellow "[MISSING] XKeen-UI не найден"
+        DEF_UI="Y"
+        HAS_UI=0
+    fi
 
-if [ -x /opt/bin/xkeen-ui ] || [ -f /opt/etc/init.d/S99xkeen-ui ]; then
-    c_green "[OK] xkeen-ui обнаружен"
-else
-    c_yellow "[WARN] xkeen-ui не обнаружен (управлять ядром можно через SSH или доустановить xkeen-ui отдельно)."
-fi
+    if ask_step "Установить / переустановить веб-панель XKeen-UI (zxc-rv/XKeen-UI)?" "$DEF_UI"; then
+        curl -fsSL https://raw.githubusercontent.com/zxc-rv/XKeen-UI/main/setup.sh -o /tmp/xkui_setup.sh || {
+            c_yellow "[WARN] Не удалось скачать установщик XKeen-UI"
+        }
+        if [ -f /tmp/xkui_setup.sh ]; then
+            sh /tmp/xkui_setup.sh </dev/tty
+            rm -f /tmp/xkui_setup.sh
+        fi
+        break
+    else
+        if [ "$HAS_UI" -eq 1 ]; then
+            c_green "[OK] Этап пропущен: XKeen-UI уже установлен"
+            break
+        else
+            c_yellow "[ПОСЛЕДСТВИЯ] XKeen-UI не установлен — шлюз будет работать, но без веб-панели управления на порту :1000 (управление только через SSH)."
+            ask_yn "Пропустить установку XKeen-UI?" "Y" && break
+        fi
+    fi
+done
 
-# ==================== ЭТАП 3. НАСТРОЙКА WARP И CONFIG.YAML ====================
-step_hdr "ЭТАП 3. Интерактивная сборка /opt/etc/mihomo/config.yaml"
+# ==================== ЭТАП 3. АВТОПОДБОР WARP + СБОРКА CONFIG.YAML ====================
+step_hdr "ЭТАП 3. Встроенный поиск ключей/нод Cloudflare WARP и сборка config.yaml"
 
 MIHOMO_SECRET="keenetic"
-WARP_OK=0
-
-if [ -f "$CFG" ]; then
-    c_yellow "Обнаружен существующий файл $CFG"
-fi
-
-if ask_yn "Сгенерировать новый $CFG с вводом ваших данных WARP?" "Y"; then
-    [ -f "$CFG" ] && cp "$CFG" "${CFG}.bak" && c_green "[OK] Старый конфиг сохранён в ${CFG}.bak"
-
-    printf "\nВведите ваши параметры (данные никуда не отправляются и остаются только на роутере):\n"
-    MIHOMO_SECRET="$(ask_val "Пароль (secret) для API Mihomo и xkeen-ui" "keenetic")"
-    WARP_PRIVKEY="$(ask_required "Ваш WARP PrivateKey")"
-    WARP_IP="$(ask_val "Внутренний IP клиента WARP" "172.16.0.2")"
-    WARP_PUBKEY="$(ask_val "PublicKey сервера Cloudflare WARP" "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=")"
-
-    EP1="$(ask_ep "Endpoint #1 (основной узел WARP)" "162.159.192.1:500")"
-    WARP1_IP="${EP1%:*}"
-    WARP1_PORT="${EP1##*:}"
-
-    EP2="$(ask_ep "Endpoint #2 (резервный узел WARP)" "188.114.97.159:864")"
-    WARP2_IP="${EP2%:*}"
-    WARP2_PORT="${EP2##*:}"
-
-    if ask_yn "Использовать стандартные параметры AmneziaWG (Jc=6, Jmin=10, Jmax=50, S=0, H=1..4)?" "Y"; then
-        AWG_JC="6"; AWG_JMIN="10"; AWG_JMAX="50"
-        AWG_S1="0"; AWG_S2="0"; AWG_S3="0"; AWG_S4="0"
-        AWG_H1="1"; AWG_H2="2"; AWG_H3="3"; AWG_H4="4"
+while true; do
+    if [ -f "$CFG" ]; then
+        c_yellow "[INFO] Найден существующий конфиг $CFG"
+        DEF_CFG="S"
     else
-        AWG_JC="$(ask_val "Jc" "6")"
-        AWG_JMIN="$(ask_val "Jmin" "10")"
-        AWG_JMAX="$(ask_val "Jmax" "50")"
-        AWG_S1="$(ask_val "S1" "0")"
-        AWG_S2="$(ask_val "S2" "0")"
-        AWG_S3="$(ask_val "S3" "0")"
-        AWG_S4="$(ask_val "S4" "0")"
-        AWG_H1="$(ask_val "H1" "1")"
-        AWG_H2="$(ask_val "H2" "2")"
-        AWG_H3="$(ask_val "H3" "3")"
-        AWG_H4="$(ask_val "H4" "4")"
+        c_yellow "[MISSING] Конфиг $CFG не найден"
+        DEF_CFG="Y"
     fi
 
-    RAW_I1="$(ask_required "Строка I1 из warpscout (вида <b 0xc1...>)")"
-    # Убираем случайные внешние кавычки, если пользователь скопировал с ними
-    AWG_I1="$(printf "%s" "$RAW_I1" | sed 's/^"//; s/"$//')"
+    if ask_step "Сгенерировать $CFG заново с автопоиском ключей/узлов Cloudflare WARP?" "$DEF_CFG"; then
+        [ -f "$CFG" ] && cp "$CFG" "${CFG}.bak" && c_green "[OK] Бэкап сохранён в ${CFG}.bak"
 
-    mkdir -p /opt/etc/mihomo /opt/etc/mihomo/ruleset
-    fetch_file "templates/config.yaml.tpl" "/tmp/config.yaml.tpl" || {
-        c_red "Ошибка скачивания templates/config.yaml.tpl!"
-        exit 1
-    }
+        MIHOMO_SECRET="$(ask_val "Пароль (secret) для API Mihomo и XKeen-UI" "keenetic")"
 
-    export MIHOMO_SECRET WARP_PRIVKEY WARP_IP WARP_PUBKEY WARP1_IP WARP1_PORT WARP2_IP WARP2_PORT
-    export AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1
+        if [ ! -x /opt/bin/warpscout ]; then
+            c_cyan "Устанавливаем warpscout (vernette/warpscout) в /opt/bin..."
+            curl -fsSL https://raw.githubusercontent.com/vernette/warpscout/master/install.sh -o /tmp/ws_install.sh || {
+                c_red "Не удалось скачать установщик warpscout!"
+                exit 1
+            }
+            INSTALL_DIR=/opt/bin sh /tmp/ws_install.sh
+            rm -f /tmp/ws_install.sh
+        fi
+        [ ! -x /opt/bin/warpscout ] && { c_red "[FAIL] /opt/bin/warpscout не установлен!"; exit 1; }
+        c_green "[OK] warpscout готов"
 
-    python3 - << 'PYEOF'
+        DO_REG=1
+        if [ -s "$WARP_ACCT" ]; then
+            c_green "[OK] Найден сохранённый аккаунт WARP: $WARP_ACCT"
+            ask_yn "Зарегистрировать новый аккаунт WARP поверх старого?" "N" || DO_REG=0
+        fi
+        if [ "$DO_REG" -eq 1 ]; then
+            c_cyan "Регистрируем новый аккаунт Cloudflare WARP (X25519)..."
+            (cd /opt/etc && warpscout register) || {
+                c_red "[FAIL] Ошибка регистрации WARP."
+                exit 1
+            }
+            c_green "[OK] Ключи и аккаунт сохранены в $WARP_ACCT"
+        fi
+
+        c_cyan "Ищем рабочие европейские узлы Cloudflare WARP (30–60 сек)..."
+        if ! run_warpscout_scan ""; then
+            c_yellow "Базовый скан не прошёл, пробуем -gen-i1 quic..."
+            if ! run_warpscout_scan "-gen-i1 quic"; then
+                c_yellow "Пробуем -gen-i1 random..."
+                if ! run_warpscout_scan "-gen-i1 random"; then
+                    c_yellow "Запускаем глубокий подбор find-junk -gen-i1 random..."
+                    (cd /opt/etc && warpscout find-junk -gen-i1 random </dev/tty)
+                    run_warpscout_scan "-gen-i1 random" || {
+                        c_red "[FAIL] Не удалось подобрать узел Cloudflare WARP."
+                        exit 1
+                    }
+                fi
+            fi
+        fi
+
+        mkdir -p /opt/etc/mihomo /opt/etc/mihomo/ruleset
+        fetch_file "templates/config.yaml.tpl" "/tmp/config.yaml.tpl" || {
+            c_red "Ошибка скачивания templates/config.yaml.tpl!"
+            exit 1
+        }
+
+        WAN_GW="$(ip route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}')"
+        case "$WAN_GW" in
+            192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) DIRECT_DNS="$WAN_GW" ;;
+            *) DIRECT_DNS="77.88.8.1" ;;
+        esac
+
+        export MIHOMO_SECRET DIRECT_DNS
+        python3 - << 'PYEOF'
+import json
 import os
+
+with open("/tmp/ws_mihomo.json", "r", encoding="utf-8") as f:
+    raw = json.load(f)
+
+p = raw[0] if isinstance(raw, list) else (raw["proxies"][0] if isinstance(raw, dict) and "proxies" in raw else raw)
+priv = p.get("private-key", "")
+ip = str(p.get("ip", "172.16.0.2")).split("/")[0]
+peers = p.get("peers") or [{}]
+srv = peers[0].get("server") or p.get("server", "")
+port = str(peers[0].get("port") or p.get("port", 2408))
+pub = peers[0].get("public-key") or p.get("public-key", "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=")
+awg = p.get("amnezia-wg-option") or {}
+i1 = str(awg.get("i1", "")).strip('"')
 
 with open("/tmp/config.yaml.tpl", "r", encoding="utf-8") as f:
     tpl = f.read()
 
-w1_ip = os.environ["WARP1_IP"]
-w2_ip = os.environ["WARP2_IP"]
-rules = [f'  - "IP-CIDR,{w1_ip}/32,DIRECT,no-resolve"']
-if w2_ip != w1_ip:
-    rules.append(f'  - "IP-CIDR,{w2_ip}/32,DIRECT,no-resolve"')
-
 repl = {
     "__MIHOMO_SECRET__": os.environ["MIHOMO_SECRET"],
-    "__WARP_PRIVKEY__": os.environ["WARP_PRIVKEY"],
-    "__WARP_IP__": os.environ["WARP_IP"],
-    "__WARP_PUBKEY__": os.environ["WARP_PUBKEY"],
-    "__WARP1_IP__": w1_ip,
-    "__WARP1_PORT__": os.environ["WARP1_PORT"],
-    "__WARP2_IP__": w2_ip,
-    "__WARP2_PORT__": os.environ["WARP2_PORT"],
-    "__AWG_JC__": os.environ["AWG_JC"],
-    "__AWG_JMIN__": os.environ["AWG_JMIN"],
-    "__AWG_JMAX__": os.environ["AWG_JMAX"],
-    "__AWG_S1__": os.environ["AWG_S1"],
-    "__AWG_S2__": os.environ["AWG_S2"],
-    "__AWG_S3__": os.environ["AWG_S3"],
-    "__AWG_S4__": os.environ["AWG_S4"],
-    "__AWG_H1__": os.environ["AWG_H1"],
-    "__AWG_H2__": os.environ["AWG_H2"],
-    "__AWG_H3__": os.environ["AWG_H3"],
-    "__AWG_H4__": os.environ["AWG_H4"],
-    "__AWG_I1__": os.environ["AWG_I1"],
-    "  __WARP_DIRECT_RULES__": "\n".join(rules),
+    "__DIRECT_DNS__": os.environ["DIRECT_DNS"],
+    "__WARP_PRIVKEY__": priv,
+    "__WARP_IP__": ip,
+    "__WARP_PUBKEY__": pub,
+    "__WARP1_IP__": srv,
+    "__WARP1_PORT__": port,
+    "__WARP2_IP__": srv,
+    "__WARP2_PORT__": port,
+    "__AWG_JC__": str(awg.get("jc", 6)),
+    "__AWG_JMIN__": str(awg.get("jmin", 10)),
+    "__AWG_JMAX__": str(awg.get("jmax", 50)),
+    "__AWG_S1__": str(awg.get("s1", 0)),
+    "__AWG_S2__": str(awg.get("s2", 0)),
+    "__AWG_S3__": str(awg.get("s3", 0)),
+    "__AWG_S4__": str(awg.get("s4", 0)),
+    "__AWG_H1__": str(awg.get("h1", 1)),
+    "__AWG_H2__": str(awg.get("h2", 2)),
+    "__AWG_H3__": str(awg.get("h3", 3)),
+    "__AWG_H4__": str(awg.get("h4", 4)),
+    "__AWG_I1__": i1,
+    "  __WARP_DIRECT_RULES__": f'  - "IP-CIDR,{srv}/32,DIRECT,no-resolve"',
 }
-
 for k, v in repl.items():
     tpl = tpl.replace(k, v)
 
 with open("/opt/etc/mihomo/config.yaml", "w", encoding="utf-8") as f:
     f.write(tpl)
+print(f"Собран конфиг: WARP={srv}:{port}, DirectDNS={os.environ['DIRECT_DNS']}")
 PYEOF
-    rm -f /tmp/config.yaml.tpl
-else
-    MIHOMO_SECRET="$(ask_val "Укажите ваш текущий secret из $CFG для сторожей" "keenetic")"
-fi
+        rm -f /tmp/ws_mihomo.json /tmp/config.yaml.tpl
+        break
+    else
+        if [ -f "$CFG" ]; then
+            c_green "[OK] Используется существующий $CFG"
+            MIHOMO_SECRET="$(ask_val "Укажите текущий secret из вашего $CFG (для сторожей)" "keenetic")"
+            break
+        else
+            c_red "[CRITICAL] Файл $CFG отсутствует! Без config.yaml ядро Mihomo НЕ сможет запуститься!"
+            ask_yn "Всё равно пропустить (далее установка оборвётся)?" "N" && break
+        fi
+    fi
+done
 
-if [ ! -f "$CFG" ]; then
-    c_red "[FAIL] Файл $CFG отсутствует!"
-    exit 1
-fi
-
-"$MIHOMO_BIN" -t -d /opt/etc/mihomo || {
-    c_red "[FAIL] Ошибка синтаксиса в $CFG!"
-    exit 1
-}
-c_green "[OK] Синтаксис config.yaml валиден"
-
-c_cyan "Запуск/перезапуск XKeen..."
-xkeen -restart >/dev/null 2>&1 || xkeen -start >/dev/null 2>&1
-sleep 4
-if pidof mihomo >/dev/null 2>&1; then
-    c_green "[OK] Ядро Mihomo запущено"
-else
-    c_red "[FAIL] Mihomo не запустился! Проверьте логи XKeen."
-    exit 1
-fi
-
-if curl -fsS --max-time 8 -x http://127.0.0.1:7890 -o /dev/null "https://www.youtube.com/generate_204" 2>/dev/null; then
-    WARP_OK=1
-    c_green "[OK] WARP отвечает и пропускает YouTube!"
-else
-    c_yellow "[WARN] Текущие узлы WARP не ответили на YouTube (возможно, IP устарели — после установки скриптов предложим запустить warp-discover)."
+if [ -x "$MIHOMO_BIN" ] && [ -f "$CFG" ]; then
+    "$MIHOMO_BIN" -t -d /opt/etc/mihomo || {
+        c_red "[FAIL] Ошибка синтаксиса в $CFG!"
+        exit 1
+    }
+    c_green "[OK] Синтаксис config.yaml валиден"
+    c_cyan "Запуск/перезапуск XKeen..."
+    xkeen -restart >/dev/null 2>&1 || xkeen -start >/dev/null 2>&1
+    sleep 4
+    pidof mihomo >/dev/null 2>&1 && c_green "[OK] Ядро Mihomo запущено" || c_red "[FAIL] Mihomo не запустился!"
 fi
 
 # ==================== ЭТАП 4. ХУКИ ФАЕРВОЛА (QUIC + IPV6) ====================
 step_hdr "ЭТАП 4. Установка системных хуков фаервола (QUIC + IPv6 + защита GID)"
 
-if ask_yn "Установить и применить хуки 01_block_quic.sh и z99_adguard.sh?" "Y"; then
-    mkdir -p /opt/etc/ndm/netfilter.d
-    fetch_file "files/01_block_quic.sh" "/opt/etc/ndm/netfilter.d/01_block_quic.sh" || exit 1
-    fetch_file "files/z99_adguard.sh" "/opt/etc/ndm/netfilter.d/z99_adguard.sh" || exit 1
-    chmod 755 /opt/etc/ndm/netfilter.d/01_block_quic.sh /opt/etc/ndm/netfilter.d/z99_adguard.sh
-    /opt/etc/ndm/netfilter.d/01_block_quic.sh
-    /opt/etc/ndm/netfilter.d/z99_adguard.sh
-    c_green "[OK] Хуки установлены и активированы (IPv6 br0: $(cat /proc/sys/net/ipv6/conf/br0/disable_ipv6 2>/dev/null))"
-fi
+while true; do
+    HAS_HOOKS=0
+    [ -x /opt/etc/ndm/netfilter.d/01_block_quic.sh ] && [ -x /opt/etc/ndm/netfilter.d/z99_adguard.sh ] && HAS_HOOKS=1
+    [ "$HAS_HOOKS" -eq 1 ] && c_green "[OK] Оба хука фаервола уже присутствуют" && DEF_HK="S" || DEF_HK="Y"
 
-# ==================== ЭТАП 5. ADGUARDVPN CLI ====================
-step_hdr "ЭТАП 5. Проверка, установка и авторизация AdGuardVPN CLI"
-
-if ask_yn "Настроить AdGuardVPN CLI (режим SOCKS5 через agtun)?" "Y"; then
-    if [ ! -x /opt/bin/adguardvpn-cli ] && [ ! -x /opt/adguardvpn_cli/adguardvpn-cli ]; then
-        c_yellow "AdGuardVPN CLI не найден. Скачиваем официальный установщик..."
-        curl -fsSL https://raw.githubusercontent.com/AdguardTeam/AdGuardVPNCLI/master/scripts/release/install.sh -o /tmp/ag_install.sh || exit 1
-        printf "\nНа вопрос о ссылке в /usr/local/bin отвечайте 'n'!\n"
-        sh /tmp/ag_install.sh -v </dev/tty
-        rm -f /tmp/ag_install.sh
-    fi
-    ln -sf /opt/adguardvpn_cli/adguardvpn-cli /opt/bin/adguardvpn-cli
-
-    if ip link show agtun >/dev/null 2>&1; then
-        ip route add default dev agtun metric 9999 2>/dev/null || true
-    fi
-
-    adguardvpn-cli config set-mode socks >/dev/null
-    adguardvpn-cli config set-socks-port 10808 >/dev/null
-    adguardvpn-cli config set-protocol http2 >/dev/null
-    adguardvpn-cli config set-tun-routing-mode none >/dev/null
-    adguardvpn-cli config set-change-system-dns off >/dev/null
-    adguardvpn-cli config set-crash-reporting off >/dev/null
-    adguardvpn-cli config set-telemetry off >/dev/null
-    adguardvpn-cli config set-debug-logging off >/dev/null
-    adguardvpn-cli config set-bound-if-override agtun >/dev/null
-    c_green "[OK] Базовые параметры AdGuardVPN применены"
-
-    if adguardvpn-cli license >/dev/null 2>&1; then
-        c_green "[OK] Аккаунт AdGuardVPN уже авторизован"
+    if ask_step "Установить / обновить и применить хуки 01_block_quic.sh и z99_adguard.sh?" "$DEF_HK"; then
+        mkdir -p /opt/etc/ndm/netfilter.d
+        fetch_file "files/01_block_quic.sh" "/opt/etc/ndm/netfilter.d/01_block_quic.sh" || exit 1
+        fetch_file "files/z99_adguard.sh" "/opt/etc/ndm/netfilter.d/z99_adguard.sh" || exit 1
+        chmod 755 /opt/etc/ndm/netfilter.d/01_block_quic.sh /opt/etc/ndm/netfilter.d/z99_adguard.sh
+        /opt/etc/ndm/netfilter.d/01_block_quic.sh
+        /opt/etc/ndm/netfilter.d/z99_adguard.sh
+        c_green "[OK] Хуки установлены и активированы (IPv6 br0: $(cat /proc/sys/net/ipv6/conf/br0/disable_ipv6 2>/dev/null))"
+        break
     else
-        c_yellow "Требуется вход в AdGuardVPN. Скопируйте ссылку из терминала и откройте её на телефоне с включённым VPN."
-        adguardvpn-cli login </dev/tty
+        if [ "$HAS_HOOKS" -eq 1 ]; then
+            /opt/etc/ndm/netfilter.d/01_block_quic.sh
+            /opt/etc/ndm/netfilter.d/z99_adguard.sh
+            c_green "[OK] Этап пропущен: имеющиеся хуки применены"
+            break
+        else
+            c_yellow "[ПОСЛЕДСТВИЯ] Без 01_block_quic.sh и z99_adguard.sh браузеры будут зависать на YouTube в QUIC (UDP:443), а утечки IPv6 сломают обход."
+            ask_yn "Точно пропустить установку хуков?" "N" && break
+        fi
     fi
+done
 
-    AG_LOC="$(ask_val "Город по умолчанию для AdGuardVPN (London, Amsterdam, Prague, Madrid, New York, Stockholm)" "London")"
-    echo "$AG_LOC" > /opt/etc/ag_location
-    chmod 644 /opt/etc/ag_location
-    c_green "[OK] Локация сохранена: $AG_LOC"
-fi
+# ==================== ЭТАП 5. СТОРОЖА И АВТОПОИСК WARP ====================
+step_hdr "ЭТАП 5. Установка сторожей, warp-discover и проверка Cloudflare WARP"
 
-# ==================== ЭТАП 6. СТОРОЖА, WARP-DISCOVER И CRON ====================
-step_hdr "ЭТАП 6. Установка автозапуска, сторожей, warp-discover и Cron"
+while true; do
+    HAS_SCRIPTS=0
+    [ -x /opt/bin/ag-watchdog.sh ] && [ -x /opt/bin/warp-watchdog.sh ] && [ -x /opt/bin/warp-discover.py ] && [ -x /opt/etc/init.d/S98adguardvpn ] && HAS_SCRIPTS=1
+    [ "$HAS_SCRIPTS" -eq 1 ] && c_green "[OK] Скрипты сторожей и warp-discover уже установлены" && DEF_SC="S" || DEF_SC="Y"
 
-if ask_yn "Установить S98adguardvpn, ag-watchdog, warp-watchdog и warp-discover?" "Y"; then
-    fetch_file "files/ag-watchdog.sh" "/opt/bin/ag-watchdog.sh" || exit 1
-    fetch_file "files/warp-watchdog.sh" "/opt/bin/warp-watchdog.sh" || exit 1
-    fetch_file "files/warp-discover.py" "/opt/bin/warp-discover.py" || exit 1
-    fetch_file "files/S98adguardvpn" "/opt/etc/init.d/S98adguardvpn" || exit 1
+    if ask_step "Установить / обновить скрипты ag-watchdog, warp-watchdog, warp-discover и S98adguardvpn?" "$DEF_SC"; then
+        fetch_file "files/ag-watchdog.sh" "/opt/bin/ag-watchdog.sh" || exit 1
+        fetch_file "files/warp-watchdog.sh" "/opt/bin/warp-watchdog.sh" || exit 1
+        fetch_file "files/warp-discover.py" "/opt/bin/warp-discover.py" || exit 1
+        fetch_file "files/S98adguardvpn" "/opt/etc/init.d/S98adguardvpn" || exit 1
 
-    # Подставляем пароль API пользователя в оба скрипта
-    export MIHOMO_SECRET
-    python3 - << 'PYEOF'
+        export MIHOMO_SECRET
+        python3 - << 'PYEOF'
 import os
 sec = os.environ["MIHOMO_SECRET"]
 with open("/opt/bin/warp-watchdog.sh", "r", encoding="utf-8") as f:
@@ -443,34 +480,125 @@ with open("/opt/bin/warp-discover.py", "w", encoding="utf-8") as f:
     f.write(s2)
 PYEOF
 
-    chmod 755 /opt/bin/ag-watchdog.sh /opt/bin/warp-watchdog.sh /opt/bin/warp-discover.py /opt/etc/init.d/S98adguardvpn
-    ln -sf /opt/bin/warp-discover.py /opt/bin/warp-discover
-    c_green "[OK] Все скрипты и автозапуск установлены"
+        chmod 755 /opt/bin/ag-watchdog.sh /opt/bin/warp-watchdog.sh /opt/bin/warp-discover.py /opt/etc/init.d/S98adguardvpn
+        ln -sf /opt/bin/warp-discover.py /opt/bin/warp-discover
+        c_green "[OK] Скрипты установлены"
 
-    if ask_yn "Включить планировщик cron (проверки каждые 1/3 мин + автообновление WARP по понедельникам)?" "Y"; then
-        /opt/etc/init.d/S05crond start 2>/dev/null || true
-        if ! pidof crond >/dev/null 2>&1; then
-            c_yellow "[WARN] crond не запущен — проверьте наличие /opt/etc/init.d/S05crond"
+        if [ -x /opt/bin/warp-discover.py ] && pidof mihomo >/dev/null 2>&1; then
+            c_cyan "Подбираем второй резервный узел Cloudflare WARP из другой подсети..."
+            /opt/bin/warp-discover.py --force || true
         fi
+        break
+    else
+        if [ "$HAS_SCRIPTS" -eq 1 ]; then
+            c_green "[OK] Этап пропущен: скрипты уже на месте"
+            break
+        else
+            c_yellow "[ПОСЛЕДСТВИЯ] Без сторожей и warp-discover роутер НЕ сможет сам восстанавливать AdGuardVPN и менять забаненные узлы Cloudflare WARP!"
+            ask_yn "Точно пропустить установку сторожей?" "N" && break
+        fi
+    fi
+done
+
+if curl -fsS --max-time 10 -x http://127.0.0.1:7890 -o /dev/null "https://www.youtube.com/generate_204" 2>/dev/null; then
+    c_green "[OK] Туннель Cloudflare WARP работает (ссылки в браузере по Wi-Fi уже идут через WARP)"
+else
+    c_yellow "[WARN] Cloudflare WARP пока не пропустил YouTube 204 — при ошибке входа в AdGuard запустите warp-discover."
+fi
+
+# ==================== ЭТАП 6. ADGUARDVPN CLI (ПОВЕРХ ЖИВОГО WARP) ====================
+step_hdr "ЭТАП 6. Установка, вход и выбор локации AdGuardVPN CLI"
+
+while true; do
+    HAS_AG=0
+    [ -x /opt/adguardvpn_cli/adguardvpn-cli ] || [ -x /opt/bin/adguardvpn-cli ] && HAS_AG=1
+    AG_LOGGED=0
+    [ "$HAS_AG" -eq 1 ] && adguardvpn-cli license >/dev/null 2>&1 && AG_LOGGED=1
+
+    if [ "$AG_LOGGED" -eq 1 ]; then
+        c_green "[OK] AdGuardVPN CLI установлен и авторизован"
+        DEF_AG="S"
+    else
+        [ "$HAS_AG" -eq 1 ] && c_yellow "[INFO] AdGuardVPN CLI установлен, но требуется вход" || c_yellow "[MISSING] AdGuardVPN CLI не найден"
+        DEF_AG="Y"
+    fi
+
+    if ask_step "Установить / настроить AdGuardVPN CLI и проверить вход?" "$DEF_AG"; then
+        if [ "$HAS_AG" -eq 0 ]; then
+            curl -fsSL https://raw.githubusercontent.com/AdguardTeam/AdGuardVPNCLI/master/scripts/release/install.sh -o /tmp/ag_install.sh || exit 1
+            printf "\nНа вопрос о ссылке в /usr/local/bin отвечайте 'n'!\n"
+            sh /tmp/ag_install.sh -v </dev/tty
+            rm -f /tmp/ag_install.sh
+        fi
+        [ -x /opt/adguardvpn_cli/adguardvpn-cli ] && ln -sf /opt/adguardvpn_cli/adguardvpn-cli /opt/bin/adguardvpn-cli
+
+        if ip link show agtun >/dev/null 2>&1; then
+            ip route add default dev agtun metric 9999 2>/dev/null || ip route replace default dev agtun metric 9999 2>/dev/null || true
+        fi
+
+        adguardvpn-cli config set-mode socks >/dev/null
+        adguardvpn-cli config set-socks-port 10808 >/dev/null
+        adguardvpn-cli config set-protocol http2 >/dev/null
+        adguardvpn-cli config set-tun-routing-mode none >/dev/null
+        adguardvpn-cli config set-change-system-dns off >/dev/null
+        adguardvpn-cli config set-crash-reporting off >/dev/null
+        adguardvpn-cli config set-telemetry off >/dev/null
+        adguardvpn-cli config set-debug-logging off >/dev/null
+        adguardvpn-cli config set-bound-if-override agtun >/dev/null
+        c_green "[OK] Параметры AdGuardVPN применены (через agtun -> WARP)"
+
+        if ! adguardvpn-cli license >/dev/null 2>&1; then
+            c_cyan "Требуется вход в AdGuardVPN. Туннель WARP уже работает — откройте ссылку прямо в браузере по Wi-Fi этого роутера!"
+            adguardvpn-cli login </dev/tty
+        fi
+
+        CUR_LOC="London"
+        [ -f /opt/etc/ag_location ] && CUR_LOC="$(head -n 1 /opt/etc/ag_location | tr -d '\r\n')"
+        AG_LOC="$(ask_val "Выберите город для AdGuardVPN (London, Amsterdam, Prague, Madrid, New York, Stockholm)" "$CUR_LOC")"
+        echo "$AG_LOC" > /opt/etc/ag_location
+        chmod 644 /opt/etc/ag_location
+        c_green "[OK] Локация сохранена: $AG_LOC"
+
+        [ -x /opt/bin/ag-watchdog.sh ] && /opt/bin/ag-watchdog.sh --force
+        break
+    else
+        if [ "$AG_LOGGED" -eq 1 ]; then
+            c_green "[OK] Этап пропущен: AdGuardVPN уже готов"
+            [ -x /opt/bin/ag-watchdog.sh ] && /opt/bin/ag-watchdog.sh --force
+            break
+        else
+            c_yellow "[ПОСЛЕДСТВИЯ] Без авторизованного AdGuardVPN CLI группа CLEAN-IP (Gemini, AI Studio, ChatGPT, Claude) работать НЕ будет!"
+            ask_yn "Точно пропустить настройку AdGuardVPN?" "N" && break
+        fi
+    fi
+done
+
+# ==================== ЭТАП 7. CRON И ФИНАЛЬНАЯ ПРОВЕРКА ====================
+step_hdr "ЭТАП 7. Настройка Cron и финальный тест пролива трафика"
+
+while true; do
+    HAS_CRON=0
+    crontab -l 2>/dev/null | grep -q "ag-watchdog.sh" && crontab -l 2>/dev/null | grep -q "warp-watchdog.sh" && HAS_CRON=1
+    [ "$HAS_CRON" -eq 1 ] && c_green "[OK] Задания cron уже прописаны" && DEF_CR="S" || DEF_CR="Y"
+
+    if ask_step "Настроить и запустить планировщик cron (проверки каждые 1/3 мин + автообновление WARP)?" "$DEF_CR"; then
+        /opt/etc/init.d/S05crond start 2>/dev/null || true
         (crontab -l 2>/dev/null | grep -v 'ag-watchdog.sh' | grep -v 'warp-watchdog.sh' | grep -v 'warp-discover'; \
          echo "* * * * * /opt/bin/ag-watchdog.sh >/dev/null 2>&1"; \
          echo "*/3 * * * * /opt/bin/warp-watchdog.sh >/dev/null 2>&1"; \
          echo "0 4 * * 1 /opt/bin/warp-discover.py >> /tmp/warp-discover.log 2>&1") | crontab -
         c_green "[OK] Задания cron добавлены"
-    fi
-
-    if [ "$WARP_OK" -eq 0 ]; then
-        if ask_yn "WARP ранее не отвечал. Запустить warp-discover прямо сейчас для поиска живых узлов?" "Y"; then
-            /opt/bin/warp-discover.py
+        break
+    else
+        if [ "$HAS_CRON" -eq 1 ]; then
+            c_green "[OK] Этап пропущен: cron уже настроен"
+            break
+        else
+            c_yellow "[ПОСЛЕДСТВИЯ] Без cron сторожа не будут работать автоматически в фоне — при падении туннелей их придётся перезапускать вручную."
+            ask_yn "Точно пропустить настройку cron?" "N" && break
         fi
     fi
-
-    c_cyan "Запускаем AdGuardVPN через сторожа..."
-    /opt/bin/ag-watchdog.sh --force
-fi
-
-# ==================== ЭТАП 7. ФИНАЛЬНАЯ ПРОВЕРКА ПРОЛИВОМ ТРАФИКА ====================
-step_hdr "ЭТАП 7. Финальный тест всех служб и пролива трафика"
+done
 
 for p in mihomo adguardvpn-cli crond; do
     if pidof "$p" >/dev/null 2>&1; then
@@ -486,15 +614,16 @@ YT_RES="$(curl -sSL -A "Mozilla/5.0" -o /dev/null -w "code=%{http_code} size=%{s
 AG_RES="$(curl -sS -o /dev/null -w "code=%{http_code} size=%{size_download}B time=%{time_total}s" --max-time 20 --socks5-hostname 127.0.0.1:10808 "https://speed.cloudflare.com/__down?bytes=2000000" 2>/dev/null)"
 RU_RES="$(curl -sSL -o /dev/null -w "code=%{http_code} size=%{size_download}B time=%{time_total}s" --max-time 12 -x http://127.0.0.1:7890 "https://ya.ru/" 2>/dev/null)"
 
-printf "  WARP 2MB     -> %s\n" "$W_RES"
-printf "  YouTube      -> %s\n" "$YT_RES"
-printf "  AdGuard 2MB  -> %s\n" "$AG_RES"
-printf "  DIRECT ya.ru -> %s\n" "$RU_RES"
+printf "  Cloudflare WARP 2MB -> %s\n" "$W_RES"
+printf "  YouTube             -> %s\n" "$YT_RES"
+printf "  AdGuardVPN 2MB      -> %s\n" "$AG_RES"
+printf "  DIRECT ya.ru        -> %s\n" "$RU_RES"
+
+LAN_IP="$(ip -4 addr show br0 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)"
+[ -z "$LAN_IP" ] && LAN_IP="<IP_РОУТЕРА>"
 
 printf "\n"
-c_green "Установка на KN-1912 VIVA завершена!"
-printf "Полезные команды:\n"
-printf "  warp-discover                                  # поиск свежих узлов WARP\n"
-printf "  cat /tmp/ag-watchdog.log                       # журнал сторожа AdGuard\n"
-printf "  cat /tmp/warp-watchdog.log                     # журнал сторожа WARP\n"
-printf "  /opt/etc/init.d/S98adguardvpn restart          # перезапуск AdGuardVPN\n"
+c_green "Установка на KN-1912 VIVA полностью завершена!"
+printf "Веб-панель XKeen-UI:  http://%s:1000\n" "$LAN_IP"
+printf "API Mihomo:           http://%s:9090 (secret: %s)\n" "$LAN_IP" "$MIHOMO_SECRET"
+printf "Поиск нод WARP:       warp-discover\n"
