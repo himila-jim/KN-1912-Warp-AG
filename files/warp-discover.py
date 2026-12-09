@@ -23,6 +23,7 @@ PROBE_SECRET = "probe"
 ENV = os.environ.copy()
 ENV["SSL_CERT_FILE"] = "/opt/etc/ssl/certs/ca-certificates.crt"
 
+# Полный пул /24 подсетей Cloudflare WARP (исключая 188.114.98, уходящую в DME)
 CF_SUBNETS = [
     "188.114.97",
     "188.114.99",
@@ -40,6 +41,7 @@ CF_SUBNETS = [
     "8.6.112",
 ]
 
+# Официальные UDP-порты Cloudflare WARP
 PORTS_PRIMARY = [500, 2408, 4500, 1701, 854, 859, 864, 878, 880, 890, 908, 939, 987, 1002, 2371, 3138, 4198, 7156, 8854]
 PORTS_EXTRA = [891, 894, 903, 928, 934, 942, 943, 945, 946, 955, 968, 988, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1843, 2506, 3476, 3581, 3854, 4177, 4233, 5279, 5956, 7103, 7152, 7281, 7559, 8319, 8742, 8886]
 ALL_PORTS = PORTS_PRIMARY + PORTS_EXTRA
@@ -146,7 +148,7 @@ dns:
   listen: 127.0.0.1:{dns_port}
   ipv6: false
   nameserver:
-    - 192.168.1.1
+    - 77.88.8.8
     - 8.8.8.8
     - 1.1.1.1
 
@@ -365,7 +367,7 @@ def main():
         except Exception:
             pass
 
-    log(f"Запуск расширенного WARP Discover (14 /24 подсетей x 54 порта CF, до {max_batches} пакетов)...")
+    log(f"Запуск расширенного WARP Discover (14 /24 подсетей x 54 порта Cloudflare WARP, до {max_batches} пакетов)...")
 
     if not os.path.exists(CFG):
         log(f"ОШИБКА: {CFG} не найден")
